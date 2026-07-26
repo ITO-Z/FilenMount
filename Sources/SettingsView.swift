@@ -15,7 +15,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("FilenMount Settings")
                         .font(.headline)
-                    Text("Version 2.0")
+                    Text("Version 1.1")
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 }

@@ -54,6 +54,8 @@ class AppState: ObservableObject {
     private var mountProcess: Process?
     private var refreshTimer: Timer?
     private var cancelables = Set<AnyCancellable>()
+    private var storageBackoff: TimeInterval = 0
+    private static let storageBaseInterval: TimeInterval = 10
     
     private init() {
         // Load settings from UserDefaults
@@ -378,9 +380,12 @@ class AppState: ObservableObject {
                     log("rclone about timed out")
                 }
                 
-                if let errStr = String(data: errData, encoding: .utf8), !errStr.isEmpty {
+                let errStr = String(data: errData, encoding: .utf8) ?? ""
+                if !errStr.isEmpty {
                     log("rclone about stderr: \(errStr)")
                 }
+                
+                let errorMsg = self.extractRcloneError(errStr)
                 
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                    let total = json["total"] as? Int64,
@@ -388,12 +393,23 @@ class AppState: ObservableObject {
                     
                     let info = "\(fmtBytes(used)) / \(fmtBytes(total))"
                     DispatchQueue.main.async {
+                        self.storageBackoff = 0
                         self.storageInfo = info
                     }
+                } else if !errorMsg.isEmpty {
+                    self.storageBackoff = min(self.storageBackoff * 2 + 5, 120)
+                    log("Storage info unavailable, backing off \(Int(self.storageBackoff))s")
+                    DispatchQueue.main.async {
+                        self.storageInfo = errorMsg
+                    }
                 } else {
+                    self.storageBackoff = min(self.storageBackoff * 2 + 5, 120)
+                    log("Storage info unavailable, backing off \(Int(self.storageBackoff))s")
                     self.refreshStorageInfoFallback()
                 }
             } catch {
+                self.storageBackoff = min(self.storageBackoff * 2 + 5, 120)
+                log("Storage info unavailable, backing off \(Int(self.storageBackoff))s")
                 DispatchQueue.main.async {
                     self.storageInfo = "Storage unavailable"
                 }
@@ -454,10 +470,28 @@ class AppState: ObservableObject {
         return parts[1...].joined(separator: ":").trimmingCharacters(in: .whitespaces)
     }
     
+    private func extractRcloneError(_ stderr: String) -> String {
+        for line in stderr.components(separatedBy: "\n") {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.contains("CRITICAL:") {
+                if let range = trimmed.range(of: "CRITICAL:") {
+                    return String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+                }
+            }
+        }
+        return "Storage unavailable"
+    }
+    
     func startAutoRefresh() {
         refreshTimer?.invalidate()
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
-            self?.refreshAll()
+        refreshTimer = Timer.scheduledTimer(withTimeInterval: Self.storageBaseInterval, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            if self.storageBackoff > 0 {
+                log("Skipping storage refresh (backoff \(Int(self.storageBackoff))s)")
+                self.storageBackoff = max(0, self.storageBackoff - Self.storageBaseInterval)
+                return
+            }
+            self.refreshAll()
         }
     }
     
